@@ -1,91 +1,101 @@
 package com.lunyxmusic
 
-import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
-import net.openid.appauth.AuthorizationRequest
-import net.openid.appauth.AuthorizationResponse
-import net.openid.appauth.AuthorizationService
-import net.openid.appauth.AuthorizationServiceConfiguration
-import net.openid.appauth.AuthorizationException
-import net.openid.appauth.ResponseTypeValues
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
-import java.security.MessageDigest
-import java.security.SecureRandom
-import android.util.Base64
+import org.json.JSONArray
+
+data class LocalTrack(val uri: String, val name: String)
 
 class MainActivity : ComponentActivity() {
-    private lateinit var authService: AuthorizationService
-    private val http = OkHttpClient()
-    private var accessToken: String? = null
-    private var status by mutableStateOf("Connecte-toi à Spotify pour importer tes playlists.")
-    private var playlists by mutableStateOf<List<String>>(emptyList())
+    private var tracks by mutableStateOf<List<LocalTrack>>(emptyList())
+    private var currentIndex by mutableIntStateOf(-1)
+    private var playing by mutableStateOf(false)
+    private var status by mutableStateOf("Ajoute tes fichiers audio pour commencer.")
     private var player: ExoPlayer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        authService = AuthorizationService(this)
-        handleAuthResponse(intent)
+        loadSavedTracks()
+        player = ExoPlayer.Builder(this).build()
         setContent {
-            val audioPicker = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument()
-            ) { uri ->
-                if (uri != null) playLocalAudio(uri)
+            val picker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    uris.forEach { uri ->
+                        try {
+                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        } catch (_: Exception) {}
+                    }
+                    val additions = uris.map { uri -> LocalTrack(uri.toString(), displayName(uri)) }
+                    tracks = (tracks + additions).distinctBy { it.uri }
+                    saveTracks()
+                    status = "${tracks.size} morceau(x) dans ta bibliothèque."
+                    if (currentIndex == -1 && tracks.isNotEmpty()) playTrack(0)
+                }
             }
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = androidx.compose.ui.graphics.Color(0xFFB69CFF),
+                background = androidx.compose.ui.graphics.Color(0xFF100D18),
+                surface = androidx.compose.ui.graphics.Color(0xFF211B2C)
+            )) {
+                Surface(Modifier.fillMaxSize()) {
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(20.dp),
+                        Modifier.fillMaxSize().padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text("Lunyx Music", style = MaterialTheme.typography.headlineLarge)
-                        Text("Tes playlists Spotify et ta musique locale.")
-                        Button(onClick = { startSpotifyLogin() }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Se connecter à Spotify")
-                        }
-                        Button(onClick = { loadPlaylists() }, modifier = Modifier.fillMaxWidth(), enabled = accessToken != null) {
-                            Text("Importer mes playlists")
-                        }
-                        Button(onClick = { audioPicker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Choisir un fichier audio")
-                        }
-                        Text(status)
-                        if (playlists.isNotEmpty()) {
-                            Text("Mes playlists", style = MaterialTheme.typography.titleLarge)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(playlists) { name ->
-                                    Card(modifier = Modifier.fillMaxWidth()) {
-                                        Text(name, modifier = Modifier.padding(14.dp))
+                        Text("Ta musique. Ton téléphone. Sans abonnement.", color = MaterialTheme.colorScheme.primary)
+                        Button(
+                            onClick = { picker.launch(arrayOf("audio/*")) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("＋ Ajouter des musiques") }
+                        Text(status, style = MaterialTheme.typography.bodyMedium)
+                        Text("Ma bibliothèque · ${tracks.size}", style = MaterialTheme.typography.titleLarge)
+                        if (tracks.isEmpty()) {
+                            Text("Aucun morceau pour le moment. Ajoute des fichiers audio depuis ton téléphone.")
+                        } else {
+                            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                itemsIndexed(tracks) { index, track ->
+                                    Card(Modifier.fillMaxWidth().clickable { playTrack(index) }) {
+                                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(
+                                                (if (index == currentIndex) "♫  " else "♪  ") + track.name,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (index == currentIndex && playing) Text("En lecture")
+                                        }
                                     }
+                                }
+                            }
+                        }
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(if (currentIndex in tracks.indices) tracks[currentIndex].name else "Aucun morceau sélectionné",
+                                    style = MaterialTheme.typography.titleMedium)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    TextButton(onClick = { previousTrack() }, enabled = tracks.isNotEmpty()) { Text("⏮") }
+                                    Button(onClick = { togglePlayback() }, enabled = currentIndex in tracks.indices) {
+                                        Text(if (playing) "Pause" else "Lecture")
+                                    }
+                                    TextButton(onClick = { nextTrack() }, enabled = tracks.isNotEmpty()) { Text("⏭") }
                                 }
                             }
                         }
@@ -95,107 +105,74 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startSpotifyLogin() {
-        val clientId = BuildConfig.SPOTIFY_CLIENT_ID
-        if (clientId.isBlank() || clientId == "PASTE_SPOTIFY_CLIENT_ID_HERE") {
-            status = "Ajoute ton Client ID Spotify dans app/build.gradle.kts."
-            return
-        }
-        val config = AuthorizationServiceConfiguration(
-            Uri.parse("https://accounts.spotify.com/authorize"),
-            Uri.parse("https://accounts.spotify.com/api/token")
-        )
-        val redirect = Uri.parse("com.lunyxmusic://callback")
-        val verifier = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            .let { Base64.encodeToString(it, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP) }
-        val challenge = Base64.encodeToString(
-            MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
-            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
-        )
-        val request = AuthorizationRequest.Builder(
-            config, clientId, ResponseTypeValues.CODE, redirect
-        ).setScope("playlist-read-private playlist-read-collaborative")
-            .setCodeVerifier(verifier, challenge, "S256")
-            .build()
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        val success = PendingIntent.getActivity(
-            this, 10, Intent(this, MainActivity::class.java).setAction("SPOTIFY_AUTH_RESPONSE"), flags
-        )
-        val cancel = PendingIntent.getActivity(
-            this, 11, Intent(this, MainActivity::class.java), flags
-        )
-        status = "Ouverture de Spotify…"
-        authService.performAuthorizationRequest(request, success, cancel)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleAuthResponse(intent)
-    }
-
-    private fun handleAuthResponse(intent: Intent?) {
-        if (intent == null || intent.action != "SPOTIFY_AUTH_RESPONSE") return
-        val response = AuthorizationResponse.fromIntent(intent)
-        val exception = AuthorizationException.fromIntent(intent)
-        if (response == null) {
-            status = "Connexion Spotify annulée ou impossible : ${exception?.errorDescription ?: "erreur inconnue"}"
-            return
-        }
-        status = "Connexion en cours…"
-        authService.performTokenRequest(response.createTokenExchangeRequest()) { token, error ->
-            runOnUiThread {
-                if (token?.accessToken != null) {
-                    accessToken = token.accessToken
-                    status = "Spotify connecté. Tu peux importer tes playlists."
-                } else {
-                    status = "Échec de connexion : ${error?.errorDescription ?: "réessaie"}"
-                }
+    private fun displayName(uri: Uri): String {
+        var name = "Fichier audio"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0) name = cursor.getString(column) ?: name
             }
         }
+        return name
     }
 
-    private fun loadPlaylists() {
-        val token = accessToken ?: return
-        status = "Chargement des playlists…"
-        Thread {
-            try {
-                val request = Request.Builder()
-                    .url("https://api.spotify.com/v1/me/playlists?limit=50")
-                    .header("Authorization", "Bearer $token")
-                    .build()
-                http.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw IllegalStateException("Spotify HTTP ${response.code}")
-                    val json = JSONObject(response.body?.string().orEmpty())
-                    val items = json.getJSONArray("items")
-                    val names = (0 until items.length()).map { items.getJSONObject(it).getString("name") }
-                    runOnUiThread {
-                        playlists = names
-                        status = "${names.size} playlist(s) importée(s). Les morceaux Spotify ne sont pas téléchargés."
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread { status = "Impossible de charger les playlists : ${e.message}" }
-            }
-        }.start()
-    }
-
-    private fun playLocalAudio(uri: Uri) {
+    private fun loadSavedTracks() {
+        val raw = getSharedPreferences("lunyx_library", MODE_PRIVATE).getString("tracks", "[]") ?: "[]"
         try {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (_: Exception) { }
-        player?.release()
-        player = ExoPlayer.Builder(this).build().also {
-            it.setMediaItem(MediaItem.fromUri(uri))
-            it.prepare()
-            it.play()
+            val json = JSONArray(raw)
+            tracks = (0 until json.length()).map {
+                val item = json.getJSONObject(it)
+                LocalTrack(item.getString("uri"), item.getString("name"))
+            }
+        } catch (_: Exception) { tracks = emptyList() }
+    }
+
+    private fun saveTracks() {
+        val json = JSONArray()
+        tracks.forEach {
+            json.put(org.json.JSONObject().put("uri", it.uri).put("name", it.name))
         }
-        status = "Lecture du fichier audio local."
+        getSharedPreferences("lunyx_library", MODE_PRIVATE).edit().putString("tracks", json.toString()).apply()
+    }
+
+    private fun playTrack(index: Int) {
+        if (index !in tracks.indices) return
+        currentIndex = index
+        val mediaItems = tracks.map { MediaItem.fromUri(Uri.parse(it.uri)) }
+        player?.setMediaItems(mediaItems, index, 0L)
+        player?.prepare()
+        player?.play()
+        playing = true
+        status = "Lecture hors ligne possible avec tes fichiers enregistrés."
+    }
+
+    private fun togglePlayback() {
+        val p = player ?: return
+        if (p.isPlaying) { p.pause(); playing = false }
+        else { p.play(); playing = true }
+    }
+
+    private fun nextTrack() {
+        val p = player ?: return
+        if (currentIndex < tracks.lastIndex) {
+            p.seekToNextMediaItem()
+            currentIndex++
+            playing = true
+        }
+    }
+
+    private fun previousTrack() {
+        val p = player ?: return
+        if (currentIndex > 0) {
+            p.seekToPreviousMediaItem()
+            currentIndex--
+            playing = true
+        } else p.seekTo(0)
     }
 
     override fun onDestroy() {
         player?.release()
-        authService.dispose()
+        player = null
         super.onDestroy()
     }
 }
