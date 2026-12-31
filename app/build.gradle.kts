@@ -12,15 +12,12 @@ android {
         applicationId = "com.lunyxmusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
-        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"a95ec7286c5d43b79cfd53a0902ae109\"")
-        manifestPlaceholders["appAuthRedirectScheme"] = "com.lunyxmusic"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     compileOptions {
@@ -38,7 +35,5 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("net.openid:appauth:0.11.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
 }
